@@ -183,6 +183,40 @@ function searchPageLooksUsable(html) {
   return /result__body|result__a|no-results|No results/i.test(html)
 }
 
+export function ddgHtmlSearchUrl(query) {
+  return `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`
+}
+
+export function marginaliaSearchUrl(query) {
+  return `https://search.marginalia.nu/search?query=${encodeURIComponent(query)}`
+}
+
+export function parseMarginaliaResults(html, limit = 8) {
+  const results = []
+  const seen = new Set()
+  const re = /<a\b[^>]*href="(https?:\/\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi
+  let match
+  while ((match = re.exec(html))) {
+    const href = match[1]
+    if (/marginalia\.|marginalia-search\.com|web\.archive\.org/i.test(href)) continue
+    const title = stripTags(match[2])
+    if (!title || /^https?:/i.test(title) || title.length < 8) continue
+    if (seen.has(href)) continue
+    seen.add(href)
+    results.push({ title: title.slice(0, 160), url: href, snippet: '' })
+    if (results.length >= limit) break
+  }
+  return results
+}
+
+export function readablePageText(html, limit = 12_000) {
+  const cleaned = String(html || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+  return stripTags(cleaned).slice(0, limit)
+}
+
 /**
  * Build a short money-oriented summary from extracted pages.
  */
@@ -259,8 +293,14 @@ async function fetchResearchPage(fetchFn, url) {
   }
 }
 
+async function readSearchPage(fetchFn, searchUrl, timeoutMs) {
+  const res = await fetchFn(searchUrl, { timeoutMs, maxBodyBytes: 512_000 })
+  const html = typeof res.body === 'string' ? res.body : JSON.stringify(res.body ?? '')
+  return { res, html }
+}
+
 /**
- * Web search only: DuckDuckGo onion HTML, no page fetches.
+ * Web search only: DuckDuckGo first, then Marginalia. No result-page fetches.
  * @param {(url: string, opts?: object) => Promise<{ok:boolean,status:number,url:string,body:any}>} fetchFn
  */
 export async function runSearch(fetchFn, { query, limit = 8 } = {}) {
@@ -268,32 +308,40 @@ export async function runSearch(fetchFn, { query, limit = 8 } = {}) {
   if (q.length < 2) return { ok: false, error: 'query must be at least 2 characters', query: q, results: [] }
   const cap = Math.max(1, Math.min(10, Number(limit) || 8))
   const started = Date.now()
-  const urls = [ddgOnionSearchUrl(q), ddgOnionSearchUrl(q, { http: true })]
+  const attempts = [
+    { source: 'duckduckgo-onion', url: ddgOnionSearchUrl(q), timeoutMs: 90_000, parse: parseDdgHtmlResults, usable: searchPageLooksUsable },
+    { source: 'duckduckgo-onion', url: ddgOnionSearchUrl(q, { http: true }), timeoutMs: 90_000, parse: parseDdgHtmlResults, usable: searchPageLooksUsable },
+    { source: 'duckduckgo', url: ddgHtmlSearchUrl(q), timeoutMs: 35_000, parse: parseDdgHtmlResults, usable: searchPageLooksUsable },
+    { source: 'marginalia', url: marginaliaSearchUrl(q), timeoutMs: 35_000, parse: parseMarginaliaResults, usable: (html) => /<a\b/i.test(html) },
+  ]
   let lastError = null
   let lastStatus = null
-  for (const searchUrl of urls) {
+  let emptyHit = null
+  for (const attempt of attempts) {
     try {
-      const res = await fetchFn(searchUrl, { timeoutMs: 90_000, maxBodyBytes: 512_000 })
-      const html = typeof res.body === 'string' ? res.body : JSON.stringify(res.body ?? '')
+      const { res, html } = await readSearchPage(fetchFn, attempt.url, attempt.timeoutMs)
       lastStatus = res.status
-      if (!res.ok || !searchPageLooksUsable(html)) {
+      if (!res.ok || !attempt.usable(html)) {
         lastError = res.ok ? 'search page did not contain results markup' : `search HTTP ${res.status}`
         continue
       }
-      const results = parseDdgHtmlResults(html, cap)
-      return {
+      const results = attempt.parse(html, cap)
+      const hit = {
         ok: true,
         query: q,
         results,
         resultCount: results.length,
         ms: Date.now() - started,
-        source: 'duckduckgo-onion',
-        searchUrl,
+        source: attempt.source,
+        searchUrl: attempt.url,
       }
+      if (results.length > 0) return hit
+      emptyHit = hit
     } catch (err) {
       lastError = err.message
     }
   }
+  if (emptyHit) return { ...emptyHit, ms: Date.now() - started }
   return {
     ok: false,
     query: q,

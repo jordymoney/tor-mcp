@@ -124,7 +124,7 @@ function parseTorVersion(controlText) {
   return m ? m[1].trim() : null
 }
 
-export const MCP_VERSION = '1.4.0'
+export const MCP_VERSION = '1.5.0'
 
 const EXIT_COUNTRY_PATH = resolve(TOR_DATA, 'exit-country.json')
 

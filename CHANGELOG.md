@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.5.0] — 2026-12-28 — Wider search and readable pages
+
+### Added
+- Search falls back to DuckDuckGo over Tor, then Marginalia, when the DuckDuckGo onion returns no results.
+- `tor_fetch` returns readable page text alongside the body.
+
+### Changed
+- `tor_fetch` keeps up to 128 KB of a page, and marks the result when the page was longer.
+
 ## [1.4.0] — 2026-12-28 — Web search and faster fetches
 
 ### Added

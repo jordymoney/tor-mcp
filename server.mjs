@@ -64,7 +64,9 @@ import {
   sendTrialHeartbeat,
 } from './usage-gate.mjs'
 
-import { runSearch, runResearch, runGeoCompare } from './research.mjs'
+import { runSearch, runResearch, runGeoCompare, readablePageText } from './research.mjs'
+
+const FETCH_BODY_BYTES = 128_000
 
 
 
@@ -130,7 +132,7 @@ function resetSocksAgent() {
   sharedAgentUrl = null
 }
 
-async function torFetch(url, { method = 'GET', headers = {}, body, timeoutMs = 30_000, skipOnionEnsure = false, maxBodyBytes = 32_000 } = {}) {
+async function torFetch(url, { method = 'GET', headers = {}, body, timeoutMs = 30_000, skipOnionEnsure = false, maxBodyBytes = FETCH_BODY_BYTES } = {}) {
 
   const proxyUrl = await ensureTor({ onion: url.includes('.onion') && !skipOnionEnsure })
 
@@ -183,6 +185,10 @@ async function torFetch(url, { method = 'GET', headers = {}, body, timeoutMs = 3
       contentType: res.headers.get('content-type') || '',
 
       body: json ?? text.slice(0, maxBodyBytes),
+
+      text: json ? undefined : readablePageText(text),
+
+      truncated: !json && text.length > maxBodyBytes,
 
     }
 
@@ -240,7 +246,7 @@ const server = new McpServer({
 
   name: 'tor-mcp',
 
-  version: '1.4.0',
+  version: '1.5.0',
 
 })
 
@@ -250,7 +256,7 @@ server.tool(
 
   'tor_fetch',
 
-  'Fetch a URL through the Tor network (clearnet or .onion). DNS resolves inside Tor — no IP leaks. Returns status, content-type, and up to 32 KB of body. Free trial: 25 successful uses, then a $0.01 call permit (aizamon.com/x402/v1/tor-call) or Pro unlock.',
+  'Fetch a URL through the Tor network (clearnet or .onion). DNS resolves inside Tor — no IP leaks. Returns status, content-type, readable text, and up to 128 KB of body. Free trial: 25 successful uses, then a $0.01 call permit (aizamon.com/x402/v1/tor-call) or Pro unlock.',
 
   {
 
@@ -596,7 +602,7 @@ server.tool(
 
   'tor_search',
 
-  'Web search through Tor. Queries DuckDuckGo over the onion service and returns titles, URLs, and snippets. Does not fetch the result pages. One successful search = one billable use. Repeat the same query within 2 minutes to reuse the cached results.',
+  'Web search through Tor. Tries DuckDuckGo onion, then DuckDuckGo over Tor, then Marginalia. Returns titles, URLs, and snippets. Does not fetch the result pages. One successful search = one billable use. Repeat the same query within 2 minutes to reuse the cached results.',
 
   {
 
