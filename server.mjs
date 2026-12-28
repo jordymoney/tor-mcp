@@ -16,6 +16,8 @@
 
  *   tor_set_exit_country — Prefer exits in one country for clearnet (not .onion)
 
+ *   tor_search       — Web search through Tor, titles URLs and snippets
+
  *   tor_research     — Search + fetch + extract title/price/stock JSON
 
  *   tor_geo_compare  — Same clearnet URL via multiple exit countries (deal scout)
@@ -30,7 +32,7 @@
 
  *
 
- * Free tier: 25 successful billable uses (fetch/post/research/geo) without unlock.
+ * Free tier: 25 successful billable uses (fetch/post/search/research/geo) without unlock.
 
  * Circuit rotate + status + exit country are free (do not burn trial).
 
@@ -62,7 +64,9 @@ import {
   sendTrialHeartbeat,
 } from './usage-gate.mjs'
 
-import { runResearch, runGeoCompare } from './research.mjs'
+import { runSearch, runResearch, runGeoCompare, readablePageText } from './research.mjs'
+
+const FETCH_BODY_BYTES = 128_000
 
 
 
@@ -110,11 +114,29 @@ function blockedPayload(gate) {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-async function torFetch(url, { method = 'GET', headers = {}, body, timeoutMs = 30_000, skipOnionEnsure = false } = {}) {
+let sharedAgent = null
+
+let sharedAgentUrl = null
+
+function socksAgent(proxyUrl) {
+  if (sharedAgent && sharedAgentUrl === proxyUrl) return sharedAgent
+  if (sharedAgent) sharedAgent.destroy()
+  sharedAgent = new SocksProxyAgent(proxyUrl, { keepAlive: true, maxSockets: 6 })
+  sharedAgentUrl = proxyUrl
+  return sharedAgent
+}
+
+function resetSocksAgent() {
+  if (sharedAgent) sharedAgent.destroy()
+  sharedAgent = null
+  sharedAgentUrl = null
+}
+
+async function torFetch(url, { method = 'GET', headers = {}, body, timeoutMs = 30_000, skipOnionEnsure = false, maxBodyBytes = FETCH_BODY_BYTES } = {}) {
 
   const proxyUrl = await ensureTor({ onion: url.includes('.onion') && !skipOnionEnsure })
 
-  const agent = new SocksProxyAgent(proxyUrl)
+  const agent = socksAgent(proxyUrl)
 
   const effectiveTimeout = url.includes('.onion')
     ? Math.max(timeoutMs, 90_000)
@@ -162,7 +184,11 @@ async function torFetch(url, { method = 'GET', headers = {}, body, timeoutMs = 3
 
       contentType: res.headers.get('content-type') || '',
 
-      body: json ?? text.slice(0, 32_000),
+      body: json ?? text.slice(0, maxBodyBytes),
+
+      text: json ? undefined : readablePageText(text),
+
+      truncated: !json && text.length > maxBodyBytes,
 
     }
 
@@ -196,6 +222,7 @@ async function torFetchResilient(url, opts) {
         if (attempt >= maxAttempts - 1) break
         const instant = isInstantSocksReject(err)
         await torDaemon.newCircuit().catch(() => {})
+        resetSocksAgent()
         await sleep(instant ? 6000 : 4000)
       }
     }
@@ -219,7 +246,7 @@ const server = new McpServer({
 
   name: 'tor-mcp',
 
-  version: '1.3.1',
+  version: '1.5.0',
 
 })
 
@@ -229,7 +256,7 @@ server.tool(
 
   'tor_fetch',
 
-  'Fetch a URL through the Tor network (clearnet or .onion). DNS resolves inside Tor — no IP leaks. Returns status, content-type, and up to 32 KB of body. Free trial: 5 uses, then $0.05 call permit (aizamon.com/x402/v1/tor-call) or Pro unlock.',
+  'Fetch a URL through the Tor network (clearnet or .onion). DNS resolves inside Tor — no IP leaks. Returns status, content-type, readable text, and up to 128 KB of body. Free trial: 25 successful uses, then a $0.01 call permit (aizamon.com/x402/v1/tor-call) or Pro unlock.',
 
   {
 
@@ -413,6 +440,8 @@ server.tool(
 
       const result = await torDaemon.newCircuit()
 
+      resetSocksAgent()
+
       return {
 
         content: [{
@@ -460,6 +489,7 @@ server.tool(
     try {
 
       const status = await torDaemon.restart()
+      resetSocksAgent()
 
       return {
 
@@ -530,6 +560,7 @@ server.tool(
       await ensureTor({ onion: false })
 
       const result = await torDaemon.setExitCountry(country, { verify: true, strict: Boolean(strict) })
+      resetSocksAgent()
 
       return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
 
@@ -556,6 +587,70 @@ server.tool(
         }],
 
       }
+
+    }
+
+  },
+
+)
+
+
+
+const searchCache = new Map()
+
+server.tool(
+
+  'tor_search',
+
+  'Web search through Tor. Tries DuckDuckGo onion, then DuckDuckGo over Tor, then Marginalia. Returns titles, URLs, and snippets. Does not fetch the result pages. One successful search = one billable use. Repeat the same query within 2 minutes to reuse the cached results.',
+
+  {
+
+    query: z.string().min(2).max(200).describe('Search query'),
+
+    limit: z.number().int().min(1).max(10).optional().describe('Max results (default 8)'),
+
+  },
+
+  async ({ query, limit }) => {
+
+    const gate = await gateBillableCheck('tor_search')
+
+    if (!gate.allowed) {
+
+      return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: gate.error, _quota: getQuotaStatus() }) }] }
+
+    }
+
+    const cacheKey = `${query.trim().toLowerCase()}|${limit ?? 8}`
+
+    const cached = searchCache.get(cacheKey)
+
+    if (cached && Date.now() - cached.at < 120_000) {
+
+      return { content: [{ type: 'text', text: JSON.stringify({ ...cached.value, cached: true, _quota: getQuotaStatus() }, null, 2) }] }
+
+    }
+
+    const result = await runSearch(torFetchResilient, { query, limit: limit ?? 8 })
+
+    if (result.ok) {
+
+      searchCache.set(cacheKey, { at: Date.now(), value: result })
+
+      await gateBillableCommit()
+
+    }
+
+    return {
+
+      content: [{
+
+        type: 'text',
+
+        text: JSON.stringify({ ...result, cached: false, _quota: getQuotaStatus(), _trialWarning: gate.trialWarning || undefined }, null, 2),
+
+      }],
 
     }
 

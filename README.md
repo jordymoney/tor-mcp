@@ -2,7 +2,7 @@
 
 **Give your Cursor AI agent anonymous, private internet access through Tor — in one step.**
 
-`tor-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server that spins up and manages a Tor daemon, then exposes clean tools so any AI agent (Cursor, Claude Desktop, etc.) can fetch URLs anonymously, rotate its exit IP, and access `.onion` hidden services — without touching a browser.
+`tor-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server that spins up and manages a Tor daemon, then exposes clean tools so any AI agent that can run a local MCP server — Cursor, Claude Desktop, and other MCP clients — can search the web, fetch URLs anonymously, rotate its exit IP, and access `.onion` hidden services.
 
 ---
 
@@ -23,10 +23,11 @@ Most AI agent web tools make requests directly from your machine's IP. Every API
 
 | Tool | Description | Trial |
 |------|-------------|-------|
-| `tor_fetch` | GET any URL (clearnet or `.onion`) through Tor. DNS resolves inside Tor — no leaks. | 1 use on success |
+| `tor_fetch` | GET any URL (clearnet or `.onion`) through Tor. Returns readable text and up to 128 KB of body. | 1 use on success |
 | `tor_post` | POST data through Tor. | 1 use on success |
 | `tor_new_circuit` | Request a fresh circuit — your apparent exit IP rotates within ~3 seconds. | Free |
 | `tor_set_exit_country` | Prefer exits in one country for **clearnet** (`us`, `de`, …). Pass `any` to clear. Not for `.onion`. | Free |
+| `tor_search` | Web search through Tor. Tries DuckDuckGo, then Marginalia. Returns titles, URLs, and snippets. | 1 use on success |
 | `tor_research` | Search (DDG onion) and/or fetch URLs; extract title, prices, stock, snippets as JSON. | 1 use on success |
 | `tor_geo_compare` | Deal scout: `urls[]` locale pages (recommended) or same URL via exit countries. | 1 use on success |
 | `tor_status` | Check daemon health, bootstrap progress, SOCKS port, exit country, and free-trial quota. | Free |
@@ -37,7 +38,7 @@ Most AI agent web tools make requests directly from your machine's IP. Every API
 
 ## Free trial & unlock
 
-**25 free successful uses** — `tor_fetch`, `tor_post`, `tor_research`, and `tor_geo_compare` each count **once per successful operation** (failed requests do not consume trial uses). `tor_new_circuit`, `tor_status`, `tor_set_exit_country`, `tor_unlock`, and `tor_restart` are always free.
+**25 free successful uses** — `tor_fetch`, `tor_post`, `tor_search`, `tor_research`, and `tor_geo_compare` each count **once per successful operation** (failed requests do not consume trial uses). `tor_new_circuit`, `tor_status`, `tor_set_exit_country`, `tor_unlock`, and `tor_restart` are always free.
 
 When the trial runs out, network tools return an unlock message instead of fetching. Check remaining quota anytime:
 
@@ -80,9 +81,11 @@ powershell -ExecutionPolicy Bypass -File setup.ps1
 
 > **Linux/macOS:** Install Tor via your package manager (`sudo apt install tor` / `brew install tor`), then run `npm install`. The server finds `tor` on your PATH automatically.
 
-### 2. Register in Cursor
+### 2. Register the MCP server
 
-Add to `~/.cursor/mcp.json` (global, works in every project):
+The Aizamon installer writes this block for Cursor, and for Claude Desktop when that app is already on the machine. Any other MCP client can use the same command.
+
+Cursor: add to `~/.cursor/mcp.json` (global, works in every project):
 
 ```json
 {
@@ -99,9 +102,11 @@ Add to `~/.cursor/mcp.json` (global, works in every project):
 }
 ```
 
-### 3. Reload Cursor
+Claude Desktop uses the same `command`, `args`, and `env` in `claude_desktop_config.json`.
 
-`Ctrl+Shift+P` → **Reload Window**. Tor starts automatically when the MCP server loads.
+### 3. Reload the app
+
+In Cursor: `Ctrl+Shift+P` → **Reload Window**. In Claude Desktop, quit and reopen the app. Tor starts automatically when the MCP server loads.
 
 Run `tor_status` to confirm `running: true` and `onionOk: true` before fetching `.onion` URLs.
 
@@ -126,6 +131,11 @@ Run `tor_status` to confirm `running: true` and `onionOk: true` before fetching 
 ---
 
 ## Usage examples
+
+**Search the web through Tor:**
+```
+tor_search({ "query": "ethereum base gas price", "limit": 5 })
+```
 
 **Check your anonymous IP:**
 ```

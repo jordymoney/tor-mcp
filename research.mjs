@@ -1,8 +1,9 @@
 /**
  * Structured research helpers for Tor MCP — extract money-relevant signals from HTML.
  */
-const DDG_ONION =
-  'https://duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion/html/'
+const DDG_ONION_HOST = 'duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion'
+const DDG_ONION = `https://${DDG_ONION_HOST}/html/`
+const DDG_ONION_HTTP = `http://${DDG_ONION_HOST}/html/`
 
 function decodeEntities(s) {
   return String(s || '')
@@ -173,8 +174,47 @@ export function parseDdgHtmlResults(html, limit = 5) {
   return results
 }
 
-export function ddgOnionSearchUrl(query) {
-  return `${DDG_ONION}?q=${encodeURIComponent(query)}`
+export function ddgOnionSearchUrl(query, { http = false } = {}) {
+  const base = http ? DDG_ONION_HTTP : DDG_ONION
+  return `${base}?q=${encodeURIComponent(query)}`
+}
+
+function searchPageLooksUsable(html) {
+  return /result__body|result__a|no-results|No results/i.test(html)
+}
+
+export function ddgHtmlSearchUrl(query) {
+  return `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`
+}
+
+export function marginaliaSearchUrl(query) {
+  return `https://search.marginalia.nu/search?query=${encodeURIComponent(query)}`
+}
+
+export function parseMarginaliaResults(html, limit = 8) {
+  const results = []
+  const seen = new Set()
+  const re = /<a\b[^>]*href="(https?:\/\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi
+  let match
+  while ((match = re.exec(html))) {
+    const href = match[1]
+    if (/marginalia\.|marginalia-search\.com|web\.archive\.org/i.test(href)) continue
+    const title = stripTags(match[2])
+    if (!title || /^https?:/i.test(title) || title.length < 8) continue
+    if (seen.has(href)) continue
+    seen.add(href)
+    results.push({ title: title.slice(0, 160), url: href, snippet: '' })
+    if (results.length >= limit) break
+  }
+  return results
+}
+
+export function readablePageText(html, limit = 12_000) {
+  const cleaned = String(html || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+  return stripTags(cleaned).slice(0, limit)
 }
 
 /**
@@ -195,6 +235,124 @@ export function summarizeResearch({ query, searchHits, pages }) {
   }
 }
 
+async function mapPool(items, limit, fn) {
+  const out = new Array(items.length)
+  let next = 0
+  async function worker() {
+    while (next < items.length) {
+      const i = next++
+      out[i] = await fn(items[i], i)
+    }
+  }
+  const n = Math.max(1, Math.min(limit, items.length || 1))
+  await Promise.all(Array.from({ length: items.length ? n : 0 }, () => worker()))
+  return out
+}
+
+async function fetchResearchPage(fetchFn, url) {
+  try {
+    const res = await fetchFn(url, {
+      timeoutMs: url.includes('.onion') ? 90_000 : 35_000,
+      headers: {
+        Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+    })
+    const raw = typeof res.body === 'string' ? res.body : JSON.stringify(res.body ?? '')
+    if (!res.ok) {
+      return {
+        error: { step: 'fetch', url, status: res.status },
+        page: {
+          url,
+          title: null,
+          description: null,
+          prices: [],
+          stock: [],
+          snippets: [],
+          status: res.status,
+          ok: false,
+        },
+      }
+    }
+    const signals = extractPageSignals(raw, res.url || url)
+    return { page: { ...signals, status: res.status, ok: true } }
+  } catch (err) {
+    return {
+      error: { step: 'fetch', url, error: err.message },
+      page: {
+        url,
+        title: null,
+        description: null,
+        prices: [],
+        stock: [],
+        snippets: [],
+        ok: false,
+        error: err.message,
+      },
+    }
+  }
+}
+
+async function readSearchPage(fetchFn, searchUrl, timeoutMs) {
+  const res = await fetchFn(searchUrl, { timeoutMs, maxBodyBytes: 512_000 })
+  const html = typeof res.body === 'string' ? res.body : JSON.stringify(res.body ?? '')
+  return { res, html }
+}
+
+/**
+ * Web search only: DuckDuckGo first, then Marginalia. No result-page fetches.
+ * @param {(url: string, opts?: object) => Promise<{ok:boolean,status:number,url:string,body:any}>} fetchFn
+ */
+export async function runSearch(fetchFn, { query, limit = 8 } = {}) {
+  const q = String(query || '').trim()
+  if (q.length < 2) return { ok: false, error: 'query must be at least 2 characters', query: q, results: [] }
+  const cap = Math.max(1, Math.min(10, Number(limit) || 8))
+  const started = Date.now()
+  const attempts = [
+    { source: 'duckduckgo-onion', url: ddgOnionSearchUrl(q), timeoutMs: 90_000, parse: parseDdgHtmlResults, usable: searchPageLooksUsable },
+    { source: 'duckduckgo-onion', url: ddgOnionSearchUrl(q, { http: true }), timeoutMs: 90_000, parse: parseDdgHtmlResults, usable: searchPageLooksUsable },
+    { source: 'duckduckgo', url: ddgHtmlSearchUrl(q), timeoutMs: 35_000, parse: parseDdgHtmlResults, usable: searchPageLooksUsable },
+    { source: 'marginalia', url: marginaliaSearchUrl(q), timeoutMs: 35_000, parse: parseMarginaliaResults, usable: (html) => /<a\b/i.test(html) },
+  ]
+  let lastError = null
+  let lastStatus = null
+  let emptyHit = null
+  for (const attempt of attempts) {
+    try {
+      const { res, html } = await readSearchPage(fetchFn, attempt.url, attempt.timeoutMs)
+      lastStatus = res.status
+      if (!res.ok || !attempt.usable(html)) {
+        lastError = res.ok ? 'search page did not contain results markup' : `search HTTP ${res.status}`
+        continue
+      }
+      const results = attempt.parse(html, cap)
+      const hit = {
+        ok: true,
+        query: q,
+        results,
+        resultCount: results.length,
+        ms: Date.now() - started,
+        source: attempt.source,
+        searchUrl: attempt.url,
+      }
+      if (results.length > 0) return hit
+      emptyHit = hit
+    } catch (err) {
+      lastError = err.message
+    }
+  }
+  if (emptyHit) return { ...emptyHit, ms: Date.now() - started }
+  return {
+    ok: false,
+    query: q,
+    status: lastStatus,
+    error: lastError,
+    results: [],
+    ms: Date.now() - started,
+    source: 'duckduckgo-onion',
+  }
+}
+
 /**
  * @param {(url: string, opts?: object) => Promise<{ok:boolean,status:number,url:string,body:any,contentType?:string}>} fetchFn
  */
@@ -210,17 +368,11 @@ export async function runResearch(fetchFn, {
   const errors = []
 
   if (query) {
-    const searchUrl = ddgOnionSearchUrl(query)
-    try {
-      const res = await fetchFn(searchUrl, { timeoutMs: 90_000 })
-      const html = typeof res.body === 'string' ? res.body : JSON.stringify(res.body)
-      if (!res.ok) {
-        errors.push({ step: 'search', url: searchUrl, status: res.status })
-      } else {
-        searchHits.push(...parseDdgHtmlResults(html, maxSearchHits))
-      }
-    } catch (err) {
-      errors.push({ step: 'search', url: searchUrl, error: err.message })
+    const searched = await runSearch(fetchFn, { query, limit: maxSearchHits })
+    if (!searched.ok) {
+      errors.push({ step: 'search', url: searched.searchUrl || ddgOnionSearchUrl(query), status: searched.status, error: searched.error })
+    } else {
+      searchHits.push(...searched.results)
     }
   }
 
@@ -235,45 +387,10 @@ export async function runResearch(fetchFn, {
     }
   }
 
-  for (const url of toFetch.slice(0, maxPages)) {
-    try {
-      const res = await fetchFn(url, {
-        timeoutMs: url.includes('.onion') ? 90_000 : 35_000,
-        headers: {
-          Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.9',
-        },
-      })
-      const raw = typeof res.body === 'string' ? res.body : JSON.stringify(res.body ?? '')
-      if (!res.ok) {
-        errors.push({ step: 'fetch', url, status: res.status })
-        pages.push({
-          url,
-          title: null,
-          description: null,
-          prices: [],
-          stock: [],
-          snippets: [],
-          status: res.status,
-          ok: false,
-        })
-        continue
-      }
-      const signals = extractPageSignals(raw, res.url || url)
-      pages.push({ ...signals, status: res.status, ok: true })
-    } catch (err) {
-      errors.push({ step: 'fetch', url, error: err.message })
-      pages.push({
-        url,
-        title: null,
-        description: null,
-        prices: [],
-        stock: [],
-        snippets: [],
-        ok: false,
-        error: err.message,
-      })
-    }
+  const fetched = await mapPool(toFetch.slice(0, maxPages), 3, (url) => fetchResearchPage(fetchFn, url))
+  for (const row of fetched) {
+    if (row.error) errors.push(row.error)
+    pages.push(row.page)
   }
 
   return {
