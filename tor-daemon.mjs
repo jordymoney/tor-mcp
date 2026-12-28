@@ -32,15 +32,29 @@ const AUTO_REFRESH_MS = parseInt(
 
 const execFileAsync = promisify(execFile)
 
-/** DDG — secondary confirm after canary warmup. */
+/** DDG is the service search and research use. Warmup succeeds when it answers. */
 const ONION_PROBE_URL =
   process.env.TOR_ONION_PROBE_URL ||
   'http://duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion/'
 
-/** Facebook — HS canary; any HTTP response (incl. 500) means circuits work. */
+/** Optional extra canary. A TLS failure here must not block DuckDuckGo. */
 const ONION_CANARY_URL =
   process.env.TOR_ONION_CANARY_URL ||
   'https://facebookwkhpilnemxj7asaniu7vnjjbiltxjqhye3mhbshg7kx5tfyd.onion/'
+
+let probeAgent = null
+
+function onionProbeAgent() {
+  if (!probeAgent) {
+    probeAgent = new SocksProxyAgent(`socks5h://127.0.0.1:${SOCKS_PORT}`, { keepAlive: true, maxSockets: 2 })
+  }
+  return probeAgent
+}
+
+export function resetOnionProbeAgent() {
+  if (probeAgent) probeAgent.destroy()
+  probeAgent = null
+}
 
 function findTorExe() {
   if (process.env.TOR_BIN && existsSync(process.env.TOR_BIN)) return process.env.TOR_BIN
@@ -110,7 +124,7 @@ function parseTorVersion(controlText) {
   return m ? m[1].trim() : null
 }
 
-export const MCP_VERSION = '1.3.5'
+export const MCP_VERSION = '1.4.0'
 
 const EXIT_COUNTRY_PATH = resolve(TOR_DATA, 'exit-country.json')
 
@@ -228,7 +242,7 @@ async function killListenersOnPort(port) {
 }
 
 async function fetchOnionUrl(url, timeoutMs = 90_000) {
-  const agent = new SocksProxyAgent(`socks5h://127.0.0.1:${SOCKS_PORT}`)
+  const agent = onionProbeAgent()
   const t0 = Date.now()
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -257,25 +271,27 @@ async function fetchOnionUrl(url, timeoutMs = 90_000) {
   }
 }
 
-/** Warm HS circuits: Facebook canary (any HTTP) then DDG (must be ok). */
+/** Warm HS circuits against DuckDuckGo. Facebook is logged, and is not a gate. */
 async function warmHiddenServiceCircuits() {
-  await sleep(2000)
-  const canary = await fetchOnionUrl(ONION_CANARY_URL)
   const ddg = await fetchOnionUrl(ONION_PROBE_URL, 60_000)
-  const ok = canary.hsReachable && ddg.ok
+  let canary = null
+  if (!ddg.ok && process.env.TOR_ONION_CANARY === '1') {
+    canary = await fetchOnionUrl(ONION_CANARY_URL, 30_000)
+  }
+  const ok = ddg.ok
   return {
     ok,
     canary,
     ddg,
     status: ddg.status,
     finalUrl: ddg.finalUrl,
-    error: ok ? undefined : (canary.error || ddg.error),
+    error: ok ? undefined : (ddg.error || canary?.error),
   }
 }
 
 async function warmCanaryOnly() {
-  const canary = await fetchOnionUrl(ONION_CANARY_URL)
-  return { ok: canary.hsReachable, canary }
+  const ddg = await fetchOnionUrl(ONION_PROBE_URL, 45_000)
+  return { ok: ddg.ok, canary: ddg, ddg }
 }
 
 export function isInstantSocksReject(err, ms = null) {
@@ -323,9 +339,7 @@ class TorDaemon {
       this.lastOnionProbeAt = Date.now()
       this.onionOk = probe.ok
       if (probe.ok) {
-        this.logs.push(
-          `HS warmup OK (canary HTTP ${probe.canary.status}, DDG ${probe.ddg.status})`,
-        )
+        this.logs.push(`HS warmup OK (DDG ${probe.ddg.status})`)
         return probe
       }
       const instant = probe.canary?.instantReject || probe.ddg?.instantReject
@@ -374,13 +388,13 @@ class TorDaemon {
     const probe = await this.warmWithRetries(2)
     if (!probe.ok) {
       this.logs.push(
-        `Hidden-service warmup failed (${probe.error || 'canary/DDG'}). ` +
+        `Hidden-service warmup failed (${probe.error || 'DDG'}). ` +
         'Use socks5h (remote DNS). If another app owns port 9055, stop it and restart tor-mcp.',
       )
       return false
     }
 
-    this.logs.push('Hidden-service warmup OK (canary + DDG)')
+    this.logs.push('Hidden-service warmup OK (DDG)')
     return true
   }
 
@@ -403,7 +417,7 @@ class TorDaemon {
     const probe = await this.warmWithRetries(2)
     this.logs.push(
       probe.ok
-        ? 'Auto-refresh OK (canary + DDG)'
+        ? 'Auto-refresh OK (DDG)'
         : `Auto-refresh failed (${probe.error || 'warmup'})`,
     )
     return probe
@@ -430,6 +444,7 @@ class TorDaemon {
     if (this._startPromise) return this._startPromise
 
     this._startPromise = (async () => {
+      try {
       let socksUp = await portOpen(SOCKS_PORT)
 
       if (socksUp && PREFER_MANAGED) {
@@ -516,12 +531,12 @@ class TorDaemon {
         })
       })
 
-      await sleep(3000)
+      await sleep(500)
       const probe = await this.warmWithRetries(3)
       this.onionOk = probe.ok
       if (!probe.ok) {
         throw new Error(
-          `Tor bootstrapped but HS warmup failed: ${probe.error || 'canary/DDG unreachable'}. ` +
+          `Tor bootstrapped but HS warmup failed: ${probe.error || 'DDG unreachable'}. ` +
           'Retry tor_status in a minute.',
         )
       }
@@ -530,6 +545,11 @@ class TorDaemon {
       this.logs.push('Managed Tor ready with hidden-service support')
       this.startAutoRefresh()
       await this.applyStoredExitCountry()
+      } catch (err) {
+        this.ready = false
+        this._startPromise = null
+        throw err
+      }
     })()
 
     return this._startPromise
@@ -544,12 +564,14 @@ class TorDaemon {
     this.external = false
     this.onionOk = null
     this._startPromise = null
+    resetOnionProbeAgent()
   }
 
   async newCircuit() {
     let cookieHex = readControlCookieHex()
 
     return new Promise((resolveCircuit, reject) => {
+      resetOnionProbeAgent()
       const sock = createConnection(CONTROL_PORT, '127.0.0.1', () => {
         const auth = cookieHex != null
           ? `AUTHENTICATE ${cookieHex}\r\n`
@@ -737,8 +759,8 @@ class TorDaemon {
     return s
   }
 
-  /** Pre-fetch HS check: canary when recently warm; full warm if last fetch failed. */
-  async ensureOnionReady(maxAgeMs = 30_000) {
+  /** Pre-fetch HS check: reuse a recent DuckDuckGo probe; rewarm if the last fetch failed. */
+  async ensureOnionReady(maxAgeMs = 90_000) {
     if (!this.ready) await this.start()
     const cacheMs = OPERATOR_MODE ? 0 : maxAgeMs
     const age = this.lastOnionProbeAt ? Date.now() - this.lastOnionProbeAt : Infinity
@@ -748,22 +770,22 @@ class TorDaemon {
       const probe = await this.warmWithRetries(2)
       if (!probe.ok) {
         throw new Error(
-          `Hidden service warmup failed (${probe.error || 'canary/DDG'}). ` +
+          `Hidden service warmup failed (${probe.error || 'DDG'}). ` +
           'Run tor_restart if this persists.',
         )
       }
       return true
     }
 
-    const canary = await warmCanaryOnly()
-    this.lastOnionProbe = { ok: canary.ok, source: 'canary', canary: canary.canary }
+    const probe = await warmCanaryOnly()
+    this.lastOnionProbe = { ok: probe.ok, source: 'ddg', ddg: probe.ddg }
     this.lastOnionProbeAt = Date.now()
-    this.onionOk = canary.ok
-    if (!canary.ok) {
-      const probe = await this.warmWithRetries(2)
-      if (!probe.ok) {
+    this.onionOk = probe.ok
+    if (!probe.ok) {
+      const retry = await this.warmWithRetries(2)
+      if (!retry.ok) {
         throw new Error(
-          `HS canary failed (${canary.canary.error || 'instant reject'}). ` +
+          `HS probe failed (${probe.ddg?.error || 'DuckDuckGo onion unreachable'}). ` +
           'Circuits not ready for hidden services.',
         )
       }

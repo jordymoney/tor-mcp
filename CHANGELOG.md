@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.4.0] — 2026-12-28 — Web search and faster fetches
+
+### Added
+- **`tor_search`** — web search through the DuckDuckGo onion service. Returns titles, URLs, and snippets without fetching each result page. Same query within 2 minutes is served from memory and does not spend another trial use.
+
+### Changed
+- SOCKS connections are reused across fetches, and reset after a new circuit.
+- Hidden-service warmup now succeeds when the DuckDuckGo onion answers. A Facebook onion TLS failure no longer blocks startup or search.
+- A failed Tor start can be retried in the same process.
+- `tor_research` fetches result pages three at a time.
+- Search pages are read in full, up to 512 KB, so result parsing is not cut off at 32 KB. HTTPS is tried first, then HTTP.
+- `tor_fetch` trial text now matches the 25-use free trial and the $0.01 call permit.
+
 ## [1.3.5] — 2026-07-21 — Anonymous trial telemetry
 
 ### Added

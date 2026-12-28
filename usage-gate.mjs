@@ -1,6 +1,6 @@
 /**
  * Free-tier usage gate for Tor MCP network tools.
- * Billable (on success): tor_fetch, tor_post, tor_research, tor_geo_compare.
+ * Billable (on success): tor_fetch, tor_post, tor_search, tor_research, tor_geo_compare.
  * Always free: tor_status, tor_unlock, tor_add_call_permit, tor_restart, tor_new_circuit,
  * tor_set_exit_country (circuit rotates should not burn the trial).
  *
@@ -361,7 +361,7 @@ export function getQuotaStatus() {
     used,
     remaining: unlocked ? null : Math.max(0, limit - used),
     callPermitsQueued,
-    billableTools: ['tor_fetch', 'tor_post', 'tor_research', 'tor_geo_compare'],
+    billableTools: ['tor_fetch', 'tor_post', 'tor_search', 'tor_research', 'tor_geo_compare'],
     unlockUrl: UNLOCK_URL,
     callBuyUrl: CALL_BUY_URL,
   }

@@ -2,7 +2,7 @@
 
 **Give your Cursor AI agent anonymous, private internet access through Tor — in one step.**
 
-`tor-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server that spins up and manages a Tor daemon, then exposes clean tools so any AI agent (Cursor, Claude Desktop, etc.) can fetch URLs anonymously, rotate its exit IP, and access `.onion` hidden services — without touching a browser.
+`tor-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server that spins up and manages a Tor daemon, then exposes clean tools so any AI agent (Cursor, Claude Desktop, etc.) can search the web, fetch URLs anonymously, rotate its exit IP, and access `.onion` hidden services — without touching a browser.
 
 ---
 
@@ -27,6 +27,7 @@ Most AI agent web tools make requests directly from your machine's IP. Every API
 | `tor_post` | POST data through Tor. | 1 use on success |
 | `tor_new_circuit` | Request a fresh circuit — your apparent exit IP rotates within ~3 seconds. | Free |
 | `tor_set_exit_country` | Prefer exits in one country for **clearnet** (`us`, `de`, …). Pass `any` to clear. Not for `.onion`. | Free |
+| `tor_search` | Web search through Tor. Returns titles, URLs, and snippets. Does not fetch the result pages. | 1 use on success |
 | `tor_research` | Search (DDG onion) and/or fetch URLs; extract title, prices, stock, snippets as JSON. | 1 use on success |
 | `tor_geo_compare` | Deal scout: `urls[]` locale pages (recommended) or same URL via exit countries. | 1 use on success |
 | `tor_status` | Check daemon health, bootstrap progress, SOCKS port, exit country, and free-trial quota. | Free |
@@ -37,7 +38,7 @@ Most AI agent web tools make requests directly from your machine's IP. Every API
 
 ## Free trial & unlock
 
-**25 free successful uses** — `tor_fetch`, `tor_post`, `tor_research`, and `tor_geo_compare` each count **once per successful operation** (failed requests do not consume trial uses). `tor_new_circuit`, `tor_status`, `tor_set_exit_country`, `tor_unlock`, and `tor_restart` are always free.
+**25 free successful uses** — `tor_fetch`, `tor_post`, `tor_search`, `tor_research`, and `tor_geo_compare` each count **once per successful operation** (failed requests do not consume trial uses). `tor_new_circuit`, `tor_status`, `tor_set_exit_country`, `tor_unlock`, and `tor_restart` are always free.
 
 When the trial runs out, network tools return an unlock message instead of fetching. Check remaining quota anytime:
 
@@ -126,6 +127,11 @@ Run `tor_status` to confirm `running: true` and `onionOk: true` before fetching 
 ---
 
 ## Usage examples
+
+**Search the web through Tor:**
+```
+tor_search({ "query": "ethereum base gas price", "limit": 5 })
+```
 
 **Check your anonymous IP:**
 ```
